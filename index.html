@@ -36,6 +36,7 @@ form .large{grid-column:1/-1}
 #global label input{width:1.3rem;height:1.3rem;flex:none;accent-color:#3c7a2a}
 #global label.fait span{text-decoration:line-through;opacity:.6}
 .total b,#global b{color:var(--vert)}
+.liste .mult{width:4.5rem}
 #alerte{font-weight:700}
 </style>
 </head>
@@ -97,7 +98,7 @@ function totaux(crafts) {
   const t = new Map();
   for (const c of crafts.filter(c => !c.fait)) {
     for (const [n, q] of ingredientsDe(c)) {
-      if (!obtenu(c, n)) t.set(n, (t.get(n) || 0) + q * c.qte);
+      if (!obtenu(c, n)) t.set(n, (t.get(n) || 0) + q * c.qte * c.mult);
     }
   }
   return [...t];
@@ -120,12 +121,15 @@ function carte(liste, i) {
   titre.setAttribute('aria-label', 'Nom de la liste');
   titre.onchange = () => { liste.nom = titre.value.trim() || liste.nom; maj(); };
 
+  const mult = el('input', { type: 'number', min: 1, step: 1, value: liste.mult || 1, className: 'mult' });
+  mult.onchange = () => { liste.mult = Math.max(1, Math.floor(Number(mult.value)) || 1); maj(); };
+
   const ul = el('ul');
   liste.crafts.forEach((c, j) => {
     const coche = el('input', { type: 'checkbox', checked: c.fait });
     coche.setAttribute('aria-label', 'Fait : ' + c.nom);
     coche.onchange = () => { c.fait = coche.checked; maj(); };
-    const texte = el('div', {}, c.qte + ' × ' + c.nom);
+    const texte = el('div', {}, c.qte * c.mult + ' × ' + c.nom);
     if (c.ingredients) texte.append(el('small', { textContent: 'Par craft : ' + ingredientsDe(c).map(([n, q]) => (obtenu(c, n) ? '✓ ' : '') + q + ' ' + n).join(', ') }));
     ul.append(el('li', { className: c.fait ? 'fait' : '' }, coche, texte,
       boutonSupprimer('Supprimer ' + c.nom, () => { liste.crafts.splice(j, 1); maj(); })));
@@ -149,6 +153,7 @@ function carte(liste, i) {
 
   const bloc = el('section', { className: 'liste' },
     el('div', { className: 'ligne' }, titre,
+      el('label', { className: 'ligne', title: 'Multiplicateur de la liste' }, '×', mult),
       boutonSupprimer('Supprimer la liste', () => { listes.splice(i, 1); maj(); })),
     ul, form);
 
@@ -173,8 +178,8 @@ function afficherGlobal() {
   };
   for (const c of crafts) {
     const nom = c.nom.toLowerCase();
-    compter(nom, c.qte, !c.fait, c.fait);
-    for (const [n, q] of ingredientsDe(c)) compter(n, q * c.qte, !c.fait && !obtenu(c, n), !c.fait && obtenu(c, n));
+    compter(nom, c.qte * c.mult, !c.fait, c.fait);
+    for (const [n, q] of ingredientsDe(c)) compter(n, q * c.qte * c.mult, !c.fait && !obtenu(c, n), !c.fait && obtenu(c, n));
   }
   const t = [...somme].sort((a, b) => a[0].localeCompare(b[0], 'fr'));
   document.getElementById('materiaux').replaceChildren(...t.map(([n]) => el('option', { value: n })));
@@ -192,6 +197,7 @@ function afficherGlobal() {
 }
 
 function afficher() {
+  for (const l of listes) for (const c of l.crafts) c.mult = l.mult || 1;
   afficherGlobal();
   const zone = document.getElementById('listes');
   zone.replaceChildren(...listes.map(carte));
