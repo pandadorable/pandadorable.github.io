@@ -1,26 +1,213 @@
-<html>
+<!doctype html>
+<html lang="fr">
 <head>
-	<link rel="stylesheet" type="text/css" href="css/litegraph.css">
-	<script type="text/javascript" src="build/litegraph.core.js"></script>
-	<script src="dist/satisfactory.js"></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Carnet de craft</title>
+<link href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--fond:#8fb4d9;--panneau:#c6c6c6;--case:#8b8b8b;--champ:#eee;--texte:#222;--clair:#fff;--ombre:#555;--vert:#3c7a2a}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--fond:#1c1a1f;--panneau:#4a484d;--case:#333136;--champ:#2a282d;--texte:#f1f1f1;--clair:#77747c;--ombre:#1a191c;--vert:#8fd96f}}
+*{box-sizing:border-box}
+body{margin:0;padding:1rem;background:var(--fond);color:var(--texte);font:1.05rem "Pixelify Sans",monospace}
+h1{margin:0 0 1rem}
+input,button{font:inherit;color:var(--texte);border:3px solid;border-radius:0;padding:.35rem .5rem;min-width:0}
+input{background:var(--champ);border-color:var(--ombre) var(--clair) var(--clair) var(--ombre)}
+button{background:var(--panneau);border-color:var(--clair) var(--ombre) var(--ombre) var(--clair);cursor:pointer}
+button:active{border-color:var(--ombre) var(--clair) var(--clair) var(--ombre)}
+:focus-visible{outline:3px solid #ffd83d}
+.barre,.ligne{display:flex;gap:.5rem;align-items:center}
+#listes{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,20rem),1fr));gap:1rem;margin-top:1rem;align-items:start}
+.liste,#global{background:var(--panneau);border:4px solid;border-color:var(--clair) var(--ombre) var(--ombre) var(--clair);padding:.75rem}
+.titre{flex:1;font-weight:700;background:transparent;border-color:transparent}
+ul{list-style:none;margin:.75rem 0;padding:0}
+li{display:flex;gap:.6rem;align-items:flex-start;padding:.4rem;background:var(--case);margin-bottom:4px}
+li input{width:1.5rem;height:1.5rem;flex:none;accent-color:#3c7a2a}
+li div{flex:1;overflow-wrap:anywhere}
+li small{display:block}
+li.fait div{text-decoration:line-through;opacity:.6}
+form{display:grid;grid-template-columns:5rem 1fr;gap:.4rem}
+form .large{grid-column:1/-1}
+.total{margin-top:.75rem;border-top:3px solid var(--ombre);padding-top:.5rem}
+#global{margin-top:0}
+#global h2{font-size:1.2rem;margin:0 0 .5rem}
+#global .grille{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,12rem),1fr));gap:4px}
+#global label{display:flex;gap:.5rem;align-items:center;background:var(--case);padding:.4rem;cursor:pointer}
+#global label input{width:1.3rem;height:1.3rem;flex:none;accent-color:#3c7a2a}
+#global label.fait span{text-decoration:line-through;opacity:.6}
+.total b,#global b{color:var(--vert)}
+#alerte{font-weight:700}
+</style>
 </head>
-<body style='width:100%; height:100%'>
-
-<canvas id="myCanvas" width='500' height='100'></canvas>
+<body>
+<h1>Carnet de craft</h1>
+<form id="nouvelle" class="barre">
+  <input id="nom" placeholder="Nouvelle liste (ex. Base, Ferme à fer)" aria-label="Nom de la nouvelle liste" required style="flex:1;max-width:24rem">
+  <button>Créer la liste</button>
+</form>
+<p id="alerte" role="alert"></p>
+<section id="global" aria-live="polite"></section>
+<main id="listes"></main>
+<datalist id="materiaux"></datalist>
 
 <script>
-var graph = new LGraph();
+const CLE = 'carnet-de-craft';
+let listes = [];
+try {
+  const lu = JSON.parse(localStorage.getItem(CLE));
+  if (Array.isArray(lu)) listes = lu;
+} catch {}
 
-var canvas = new LGraphCanvas("#mycanvas", graph);
-function resizeCanvas() {
-    canvas.resize();
+function sauver() {
+  try { localStorage.setItem(CLE, JSON.stringify(listes)); }
+  catch { document.getElementById('alerte').textContent = 'Sauvegarde impossible dans ce navigateur : les listes seront perdues à la fermeture.'; }
 }
-window.addEventListener('resize', resizeCanvas);
-resizeCanvas()
+function maj() { sauver(); afficher(); }
 
-graph.start()
+function el(tag, props = {}, ...enfants) {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...enfants);
+  return e;
+}
 
+// Suppression en deux clics
+function boutonSupprimer(label, action) {
+  const b = el('button', { type: 'button', textContent: '✕', title: label });
+  b.setAttribute('aria-label', label);
+  b.onclick = () => {
+    if (b.dataset.sur) return action();
+    b.dataset.sur = 1;
+    b.textContent = 'Sûr ?';
+    setTimeout(() => { delete b.dataset.sur; b.textContent = '✕'; }, 3000);
+  };
+  return b;
+}
 
+// "4 planche, 2 bâton" -> [["planche", 4], ["bâton", 2]]
+function ingredientsDe(c) {
+  return c.ingredients.split(',').flatMap(morceau => {
+    const m = morceau.trim().match(/^(?:(\d+)(?:\s*x\s+|\s+))?(.+)$/i);
+    return m ? [[m[2].toLowerCase(), Number(m[1] || 1)]] : [];
+  });
+}
+const obtenu = (c, n) => (c.obtenus || []).includes(n);
+
+// Cumul des ingrédients restant à rassembler
+function totaux(crafts) {
+  const t = new Map();
+  for (const c of crafts.filter(c => !c.fait)) {
+    for (const [n, q] of ingredientsDe(c)) {
+      if (!obtenu(c, n)) t.set(n, (t.get(n) || 0) + q * c.qte);
+    }
+  }
+  return [...t];
+}
+
+// Coche ou décoche toutes les occurrences d'un nom
+function cocherPartout(n, etat) {
+  for (const c of listes.flatMap(l => l.crafts)) {
+    if (c.nom.toLowerCase() === n) c.fait = etat;
+    if (ingredientsDe(c).some(([nom]) => nom === n)) {
+      c.obtenus = (c.obtenus || []).filter(x => x !== n);
+      if (etat) c.obtenus.push(n);
+    }
+  }
+  maj();
+}
+
+function carte(liste, i) {
+  const titre = el('input', { className: 'titre', value: liste.nom });
+  titre.setAttribute('aria-label', 'Nom de la liste');
+  titre.onchange = () => { liste.nom = titre.value.trim() || liste.nom; maj(); };
+
+  const ul = el('ul');
+  liste.crafts.forEach((c, j) => {
+    const coche = el('input', { type: 'checkbox', checked: c.fait });
+    coche.setAttribute('aria-label', 'Fait : ' + c.nom);
+    coche.onchange = () => { c.fait = coche.checked; maj(); };
+    const texte = el('div', {}, c.qte + ' × ' + c.nom);
+    if (c.ingredients) texte.append(el('small', { textContent: 'Par craft : ' + ingredientsDe(c).map(([n, q]) => (obtenu(c, n) ? '✓ ' : '') + q + ' ' + n).join(', ') }));
+    ul.append(el('li', { className: c.fait ? 'fait' : '' }, coche, texte,
+      boutonSupprimer('Supprimer ' + c.nom, () => { liste.crafts.splice(j, 1); maj(); })));
+  });
+  if (!liste.crafts.length) ul.append(el('li', { textContent: 'Ajoute ton premier craft ci-dessous.' }));
+
+  const qte = el('input', { type: 'number', min: 1, value: 1, required: true, title: 'Nombre de crafts' });
+  qte.setAttribute('aria-label', 'Nombre de crafts');
+  const nom = el('input', { placeholder: 'Objet (ex. Piston)', required: true });
+  nom.setAttribute('list', 'materiaux');
+  nom.autocomplete = 'off';
+  const ing = el('input', { className: 'large', placeholder: 'Ingrédients pour 1 craft : 3 planche, 4 pierre, 1 fer' });
+  const form = el('form', {}, qte, nom, ing, el('button', { className: 'large', textContent: 'Ajouter le craft' }));
+  form.onsubmit = e => {
+    e.preventDefault();
+    if (!nom.value.trim()) return;
+    liste.crafts.push({ nom: nom.value.trim(), qte: Number(qte.value), ingredients: ing.value.trim(), fait: false });
+    maj();
+    document.querySelectorAll('.liste')[i].querySelector('form input:nth-child(2)').focus();
+  };
+
+  const bloc = el('section', { className: 'liste' },
+    el('div', { className: 'ligne' }, titre,
+      boutonSupprimer('Supprimer la liste', () => { listes.splice(i, 1); maj(); })),
+    ul, form);
+
+  const t = totaux(liste.crafts);
+  if (t.length) {
+    const div = el('div', { className: 'total' }, 'À rassembler :');
+    for (const [n, q] of t) div.append(el('div', {}, el('b', { textContent: q }), ' ' + n));
+    bloc.append(div);
+  }
+  return bloc;
+}
+
+function afficherGlobal() {
+  const crafts = listes.flatMap(l => l.crafts);
+  const somme = new Map();
+  const compter = (n, q, restant, annulable) => {
+    const e = somme.get(n) || { total: 0, reste: 0, annulable: false };
+    e.total += q;
+    if (restant) e.reste += q;
+    e.annulable ||= annulable;
+    somme.set(n, e);
+  };
+  for (const c of crafts) {
+    const nom = c.nom.toLowerCase();
+    compter(nom, c.qte, !c.fait, c.fait);
+    for (const [n, q] of ingredientsDe(c)) compter(n, q * c.qte, !c.fait && !obtenu(c, n), !c.fait && obtenu(c, n));
+  }
+  const t = [...somme].sort((a, b) => a[0].localeCompare(b[0], 'fr'));
+  document.getElementById('materiaux').replaceChildren(...t.map(([n]) => el('option', { value: n })));
+  const lignes = t.map(([n, e]) => {
+    const fini = e.reste === 0;
+    const coche = el('input', { type: 'checkbox', checked: fini, disabled: fini && !e.annulable });
+    if (coche.disabled) coche.title = 'Décoche le craft concerné dans sa liste';
+    coche.onchange = () => cocherPartout(n, coche.checked);
+    return el('label', { className: fini ? 'fait' : '' }, coche, el('span', {}, el('b', { textContent: fini ? e.total : e.reste }), ' ' + n));
+  });
+  const contenu = t.length
+    ? el('div', { className: 'grille' }, ...lignes)
+    : el('div', { textContent: 'Rien à rassembler. Ajoute un objet à une liste pour le voir ici.' });
+  document.getElementById('global').replaceChildren(el('h2', { textContent: 'Tous les matériaux requis' }), contenu);
+}
+
+function afficher() {
+  afficherGlobal();
+  const zone = document.getElementById('listes');
+  zone.replaceChildren(...listes.map(carte));
+  if (!listes.length) zone.append(el('p', { textContent: 'Aucune liste pour l’instant. Donne un nom à ton premier projet.' }));
+}
+
+document.getElementById('nouvelle').onsubmit = e => {
+  e.preventDefault();
+  const champ = document.getElementById('nom');
+  if (!champ.value.trim()) return;
+  listes.push({ nom: champ.value.trim(), crafts: [] });
+  champ.value = '';
+  maj();
+};
+
+afficher();
 </script>
 </body>
 </html>
