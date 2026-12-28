@@ -11,8 +11,8 @@
 *{box-sizing:border-box}
 body{margin:0;padding:1rem;background:var(--fond);color:var(--texte);font:1.05rem "Pixelify Sans",monospace}
 h1{margin:0 0 1rem}
-input,button{font:inherit;color:var(--texte);border:3px solid;border-radius:0;padding:.35rem .5rem;min-width:0}
-input{background:var(--champ);border-color:var(--ombre) var(--clair) var(--clair) var(--ombre)}
+input,button,select{font:inherit;color:var(--texte);border:3px solid;border-radius:0;padding:.35rem .5rem;min-width:0}
+input,select{background:var(--champ);border-color:var(--ombre) var(--clair) var(--clair) var(--ombre)}
 button{background:var(--panneau);border-color:var(--clair) var(--ombre) var(--ombre) var(--clair);cursor:pointer}
 button:active{border-color:var(--ombre) var(--clair) var(--clair) var(--ombre)}
 :focus-visible{outline:3px solid #ffd83d}
@@ -37,6 +37,7 @@ form .large{grid-column:1/-1}
 #global label.fait span{text-decoration:line-through;opacity:.6}
 .total b,#global b{color:var(--vert)}
 .liste .mult{width:4.5rem}
+.inclure{margin-top:.75rem}
 #alerte{font-weight:700}
 </style>
 </head>
@@ -63,7 +64,23 @@ function sauver() {
   try { localStorage.setItem(CLE, JSON.stringify(listes)); }
   catch { document.getElementById('alerte').textContent = 'Sauvegarde impossible dans ce navigateur : les listes seront perdues à la fermeture.'; }
 }
-function maj() { sauver(); afficher(); }
+function identifier() {
+  for (const l of listes) l.id ||= Math.random().toString(36).slice(2);
+}
+function maj() { identifier(); sauver(); afficher(); }
+
+const trouver = id => listes.find(l => l.id === id);
+// La liste l est-elle, ou contient-elle, la liste id ?
+const contient = (l, id) => l.id === id || l.crafts.some(c => c.sous && trouver(c.sous) && contient(trouver(c.sous), id));
+
+// Remplace chaque sous-liste par ses objets, avec les quantités multipliées
+function developper(l, f = l.mult || 1, bloque = false) {
+  return l.crafts.flatMap(c => {
+    if (!c.sous) return [{ ...c, qte: c.qte * f, mult: 1, fait: bloque || c.fait, bloque }];
+    const sous = trouver(c.sous);
+    return sous ? developper(sous, Math.ceil(c.qte * f / (sous.rendement || 1)), bloque || c.fait) : [];
+  });
+}
 
 function el(tag, props = {}, ...enfants) {
   const e = Object.assign(document.createElement(tag), props);
@@ -124,15 +141,24 @@ function carte(liste, i) {
   const mult = el('input', { type: 'number', min: 1, step: 1, value: liste.mult || 1, className: 'mult' });
   mult.onchange = () => { liste.mult = Math.max(1, Math.floor(Number(mult.value)) || 1); maj(); };
 
+  const rendement = el('input', { type: 'number', min: 1, step: 1, value: liste.rendement || 1, className: 'mult' });
+  rendement.onchange = () => { liste.rendement = Math.max(1, Math.floor(Number(rendement.value)) || 1); maj(); };
+
   const ul = el('ul');
   liste.crafts.forEach((c, j) => {
+    const libelle = c.sous ? 'Liste « ' + (trouver(c.sous)?.nom || '?') + ' »' : c.nom;
     const coche = el('input', { type: 'checkbox', checked: c.fait });
-    coche.setAttribute('aria-label', 'Fait : ' + c.nom);
+    coche.setAttribute('aria-label', 'Fait : ' + libelle);
     coche.onchange = () => { c.fait = coche.checked; maj(); };
-    const texte = el('div', {}, c.qte * c.mult + ' × ' + c.nom);
+    const texte = el('div', {}, c.qte * c.mult + ' × ' + libelle);
+    const sous = c.sous && trouver(c.sous);
+    if (sous) {
+      const r = sous.rendement || 1, fois = Math.ceil(c.qte * c.mult / r);
+      texte.append(el('small', { textContent: 'À réaliser ' + fois + ' fois, produit ' + fois * r }));
+    }
     if (c.ingredients) texte.append(el('small', { textContent: 'Par craft : ' + ingredientsDe(c).map(([n, q]) => (obtenu(c, n) ? '✓ ' : '') + q + ' ' + n).join(', ') }));
     ul.append(el('li', { className: c.fait ? 'fait' : '' }, coche, texte,
-      boutonSupprimer('Supprimer ' + c.nom, () => { liste.crafts.splice(j, 1); maj(); })));
+      boutonSupprimer('Supprimer ' + libelle, () => { liste.crafts.splice(j, 1); maj(); })));
   });
   if (!liste.crafts.length) ul.append(el('li', { textContent: 'Ajoute ton premier craft ci-dessous.' }));
 
@@ -154,10 +180,26 @@ function carte(liste, i) {
   const bloc = el('section', { className: 'liste' },
     el('div', { className: 'ligne' }, titre,
       el('label', { className: 'ligne', title: 'Multiplicateur de la liste' }, '×', mult),
-      boutonSupprimer('Supprimer la liste', () => { listes.splice(i, 1); maj(); })),
+      boutonSupprimer('Supprimer la liste', () => { listes.splice(i, 1); for (const l of listes) l.crafts = l.crafts.filter(c => c.sous !== liste.id); maj(); })),
+    el('label', { className: 'ligne' }, 'Produit par fois :', rendement),
     ul, form);
 
-  const t = totaux(liste.crafts);
+  const choix = listes.filter(l => !contient(l, liste.id));
+  if (choix.length) {
+    const select = el('select', {}, ...choix.map(l => el('option', { value: l.id, textContent: l.nom })));
+    select.setAttribute('aria-label', 'Liste à inclure');
+    const nb = el('input', { type: 'number', min: 1, value: 1, required: true });
+    nb.setAttribute('aria-label', 'Nombre d’objets voulus');
+    const inclure = el('form', { className: 'inclure' }, nb, select, el('button', { className: 'large', textContent: 'Inclure cette liste' }));
+    inclure.onsubmit = e => {
+      e.preventDefault();
+      liste.crafts.push({ sous: select.value, nom: '', qte: Number(nb.value), ingredients: '', fait: false });
+      maj();
+    };
+    bloc.append(inclure);
+  }
+
+  const t = totaux(developper(liste));
   if (t.length) {
     const div = el('div', { className: 'total' }, 'À rassembler :');
     for (const [n, q] of t) div.append(el('div', {}, el('b', { textContent: q }), ' ' + n));
@@ -167,7 +209,9 @@ function carte(liste, i) {
 }
 
 function afficherGlobal() {
-  const crafts = listes.flatMap(l => l.crafts);
+  // Les listes incluses ailleurs sont comptées via leur liste parente
+  const incluses = new Set(listes.flatMap(l => l.crafts.map(c => c.sous)));
+  const crafts = listes.filter(l => !incluses.has(l.id)).flatMap(l => developper(l));
   const somme = new Map();
   const compter = (n, q, restant, annulable) => {
     const e = somme.get(n) || { total: 0, reste: 0, annulable: false };
@@ -178,7 +222,7 @@ function afficherGlobal() {
   };
   for (const c of crafts) {
     const nom = c.nom.toLowerCase();
-    compter(nom, c.qte * c.mult, !c.fait, c.fait);
+    compter(nom, c.qte * c.mult, !c.fait, c.fait && !c.bloque);
     for (const [n, q] of ingredientsDe(c)) compter(n, q * c.qte * c.mult, !c.fait && !obtenu(c, n), !c.fait && obtenu(c, n));
   }
   const t = [...somme].sort((a, b) => a[0].localeCompare(b[0], 'fr'));
@@ -213,6 +257,7 @@ document.getElementById('nouvelle').onsubmit = e => {
   maj();
 };
 
+identifier();
 afficher();
 </script>
 </body>
